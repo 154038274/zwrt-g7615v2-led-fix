@@ -12,56 +12,52 @@
 | --- | --- | --- | --- |
 | 电源灯 | gpio1.6 | `led-power` | 原生 LED 子系统（boot/upgrade） |
 | WLAN 灯 | gpio1.13 | `led-wlan` | 出厂默认 netdev `phy0-ap0`（2G, link tx rx）；DTS `phy0tpt` 兜底 |
-| 宽带灯 | gpio1.12 | `led-net` / `net` | `zte-pond` net 角色，按 WAN 拨号三态（未拨熄灭 / 拨号中闪 / 成功常亮，已实测正常） |
-| 光纤接入灯 | PWM 通道 3（p0-13） | `led-pon` / `pon`，标准 `pwm-leds` | `zte-pond` pon 角色（无光熄灭 / 注册中 2Hz 闪 / O5 常亮） |
+| 宽带灯 | gpio1.12 | `led-net` / `net` | `zte-pond` net 角色：拨号路由模式跟随 WAN 三态，桥接/透明模式回退跟随 PON 注册状态 |
+| 光纤接入灯 | PWM 通道 3（p0-13） | `led-pon` / `pon`，标准 `pwm-leds` | `zte-pond` pon 角色（无光熄灭 / 注册中 2Hz 闪 / O5 常亮），上游 `next` 已合入 |
 | 光信号红灯 | gpio1.11 | `led-los` / `los` | `zte-pond` los 角色 |
 | 下联光（FTTR） | ZX279201 gpio1 | `led-fttr` / `fttr` | `zte-fttrd` 原生接管，上游已合入，fork 直接继承 |
-| WPS | gpio0.6 | `led-wps` | 原生 LED 子系统 |
+| WPS | gpio0.6 | `led-wps` | 原生 LED 子系统；会话期由 helper 闪烁 |
 
-覆盖层脚本 `scripts/fix_g7615v2_lamps.py` 幂等执行：
+> 上游 `next` 已合入：`led-net`（gpio1.12）改名、PWM3 反相 `led-pon` 节点、WPS/rfkill 按键绑定、
+> `kmod-leds-pwm` 板级包。覆盖层 `scripts/fix_g7615v2_lamps.py` 只保留本机 BOM 批次增量：
 
-1. 把上游误标成 `led-pon`/`pon` 的 gpio1.12 节点改名为 `led-net`/`net`；
-2. 新增标准 `pwm-leds` `led-pon` 节点挂到 PWM 通道 3（period 1 000 000 ns，
-   `PWM_POLARITY_INVERTED`——真机 `duty=period` 点亮，读回 inversed）；
-3. 按本机 BOM 批次互换电源 / WLAN GPIO：电源 `gpio1.13→gpio1.6`、WLAN `gpio1.6→gpio1.13`，
+1. 按本机 BOM 批次互换电源 / WLAN GPIO：电源 `gpio1.13→gpio1.6`、WLAN `gpio1.6→gpio1.13`，
    WLAN 节点保留 `phy0tpt` 原生触发；
-4. 保留 WPS `gpio0.5 → gpio0.6`；
-5. 使能 `CONFIG_LEDS_PWM=y`。
+2. WPS `gpio0.5 → gpio0.6`。
 
-### 宽带灯按 WAN 拨号状态驱动（方案 A，`scripts/patch_pon_wan_net_led.py`）
+### 宽带灯跟随 WAN 上行（事件驱动，桥接回退；`scripts/patch_pon_wan_net_led.py`）
 
-原生 `zte-pond` 原本只看 PON 业务就绪标志决定 net 灯；本机 ONT 由本机 `pppoe-wan`
-直接拨号，因此把 net 灯判据改为读本机 netifd 的 `network.interface.wan` 状态，三态：
+原生 `zte-pond` 原本只看 PON 业务就绪标志决定 net 灯。这里让同一个守护进程常驻一条
+ubus 连接，订阅 `network.interface.wan` 与 `network.interface.wan_6`，事件到达才刷新
+缓存状态，不做定时器轮询：
 
-| WAN 状态（`ubus call network.interface.wan status`） | net 灯 |
+| 上行状态 | net 灯 |
 | --- | --- |
-| `up=false`、`pending=false`（未拨号 / 掉线） | 熄灭（0） |
-| `pending=true` 拨号中，或 `up=true` 还没拿到 IPv4 | 闪烁（1，250/250 ms） |
-| `up=true` 且 `ipv4-address` 非空（拨号成功） | 常亮（2） |
+| 路由模式在线（`up` 且有 v4/v6 地址） | 常亮（2） |
+| 路由模式拨号中（`pending`，或 up 未拿到地址） | 闪烁（1，250/250 ms） |
+| 路由模式离线 | 熄灭（0） |
+| 桥接 / 透明（`proto=none`，或查不到 wan 对象） | 回退跟随 PON 注册状态 |
 
-- 仍是**同一个原生 `zte-pond` 守护进程**在查，复用它现有的 1 s LED 轮询节奏与既有
-  LED 下发路径；**不新增第二个守护进程、不写 shell 轮询、不裸写 PWM**。
-- 开关在 `/etc/config/pon`：`option net_led 'wan'`（本机）；`option net_led 'pon'`
-  回到上游“按 PON 业务就绪”默认。代码内部默认 `pon`，上游默认行为不变。
-- ubus 对象临时不可用 / 接口查不到时，保留上一次缓存状态，避免灯在瞬断时乱跳；
-  首次启动缓存为空时按熄灭处理。
+- **自动判定、无 UCI 开关**：路由拨号走 WAN 三态，桥接/透明回退 PON；判定不挑机型，
+  只看 netifd 上报的 proto 与地址。
+- 仍是**同一个原生 `zte-pond` 守护进程**；**不新增第二个守护进程、不起后台 ubus 监听、
+  不写 shell 轮询、不裸写 PWM**。netifd 未起来时按 10 s 慢定时器重订阅；socket 异常
+  断开后释放重建。
 - 包依赖与链接仅加 `+libubox +libubus`，`zte-pond` 链接 `-lubox -lubus`。
 
-### 面板按键（`scripts/patch_g7615v2_keys.py`）
+### WPS 会话灯（`scripts/patch_g7615v2_wps_led.py`）
 
-真机实测两个实体键（active-low，空闲高、按下拉低；串口逐脚只读探针定位）：
+复用既有 `rc.button/wps` → `rc.wps/40-wps_ap` 链路，注入一次性 helper `/etc/wps-led.sh`：
 
-| 面板键 | 全局 GPIO | gpiochip/line | linux,code | 派发脚本 |
-| --- | --- | --- | --- | --- |
-| WPS 键 | GPIO512 | gpio0 line0 | `KEY_WPS_BUTTON` | `/etc/rc.button/wps` → `/etc/rc.wps/*`（hostapd `wps_start`） |
-| 无线开关 | GPIO542 | gpio1 line14 | `KEY_RFKILL` | 原生 `/etc/rc.button/rfkill` 翻转 WiFi 开/关 |
-
-- 按键只注册为 gpio-keys 输入设备，动作走系统自带的 `rc.button` 热插拔链路，**不新增守护进程 / 轮询**。
-- 无线开关用 `KEY_RFKILL` 直接命中固件原生的 `rfkill` 翻转脚本；上游 base-files 不带 `wlan` 动作脚本，`KEY_WLAN` 在本固件上没有对应处理器，故不采用。
+- PBC 启动后 WPS 灯闪烁；helper 轮询各 hostapd BSS 的 `wps_status`，任一会话处于
+  `Active` 即保持点亮，会话全部结束后熄灭；150 s 硬兜底。
+- LED classdev 与 hostapd 对象在运行时发现，脚本不写死板型与无线 phy 名；不起后台
+  ubus listener，会话结束即退出，不常驻。
 
 ### WLAN 灯出厂默认段（2G netdev，`scripts/patch_g7615v2_wlan_led.py`）
 
-不改 DTS 原生触发，仿照 LAN1–4 把 WLAN 灯作为出厂默认段写进 `/etc/config/system`，刷机/恢复出厂后默认加载，Web 里可改可删：
+不改 DTS 原生触发，在板级 `01_leds` 里按 `board_name` 限定播种 WLAN 灯出厂默认段，
+刷机/恢复出厂后默认加载，Web 里可改可删：
 
 | 项 | 值 |
 | --- | --- |
@@ -70,8 +66,11 @@
 | dev | `phy0-ap0`（2.4G AP；一颗灯只绑一个 netdev，不写 5G） |
 | mode | `link tx rx` |
 
-- 走既有 `99-zte-leds-sync` 的 `add_netdev_led` 种子路径；该助手对已绑定 `green:wlan` 的段去重，不会覆盖 Web 已有的配置。
-- 删掉这段后，开机回退到 DTS 的 `phy0tpt`；不新增守护进程 / 轮询。
+- 板名限定为 `zte,g7615v2` / `zte,zxhn-g7615v2`，共享的 zx279133 base-files 不会给其他板型
+  播种 `phy0-ap0`。删掉这段后，开机回退到 DTS 的 `phy0tpt`；不新增守护进程 / 轮询。
+
+> 面板按键（WPS 键 gpio0.0/`KEY_WPS_BUTTON`、无线开关 gpio1.14/`KEY_RFKILL`）已由上游
+> `next` 合入，本仓库不再打按键补丁。
 
 本仓库**不**另加 shell 轮询守护进程，**不**裸写 `pwmchip0/pwm3`，**不**移除无线灯的
 `phy0tpt` 原生触发。
@@ -96,20 +95,15 @@ U 盘实测（`058f:6387` Generic Mass Storage），面板共 2 个 USB-A 口：
 | --- | --- | --- | --- |
 | ZX279201 GPIO 方向位（`0x38` 高半字，`DIR_SHIFT=16`） | 已合入 `next`（`a42384d`） | 与 `zte,gpio-init`（`0x00ff00ff`）语义交叉印证，`zx279201.o` 零告警 | 直接继承，不重复打补丁 |
 | DTS 新增 `led-fttr`（`<&zx279201 1 GPIO_ACTIVE_LOW>`） | 已合入 `next`（`a42384d`） | 与 `zte-fttrd` 原生 `green:fttr` 控制闭环 | 直接继承 |
+| gpio1.12 改名 `led-net` / `net`，PWM3 反相 `led-pon` 节点，`kmod-leds-pwm` 板级包 | 已合入 `next`（`82131b8be8`） | 标准 `pwm-leds` 节点交给 `zte-pond` 原生接管，不再由 shell 裸写 PWM | 直接继承，脚本不再重复注入 |
+| WPS 键 gpio0.0/`KEY_WPS_BUTTON`、无线开关 gpio1.14/`KEY_RFKILL` 按键绑定 | 已合入 `next`（`b3e4a5ecde`） | 走系统原生 `rc.button` 热插拔链路 | 直接继承，脚本已删除 |
 | 7 个 shell 轮询服务（`zte-pon/wlan/internet-led` + `98-zte-status-led`） | 未合入 | 硬编码 `board_name`；1–3s 高频轮询 ubus；与原生 `zte-pond` / `phy0tpt` 冲突；绕过 `leds-pwm` 裸写 `pwmchip0/pwm3` | 不保留、不再提交同类脚本 |
 | 电源 / 无线 `gpio1.6` ↔ `gpio1.13` 对调并删除 `phy0tpt` | 未合入 | 存在 `#86` 与 `#180/#414` 批次 BOM 分歧，单向翻转会破坏 `#86` 批次；且会移除内核原生无线触发 | 本固件按本机批次对调电源/WLAN GPIO（power=1.6、wlan=1.13），但**保留** `phy0tpt`；此对调不进上游 PR |
-| `led-pon` 改名 `led-internet` | 未合入 | 当前 DTS 未定义 `pwm-leds` 的 `:pon` 节点，改名会使 `zte-pond` 失去 PON 灯原生接管 | 验证固件：先新增 `pwm-leds` `:pon`（pwm3），再把 gpio1.12 改 `:net` |
-
-> 合规方向：用标准 `pwm-leds` 定义 `:pon` 节点交给 `zte-pond` 原生接管，而不是 shell 守护脚本裸写
-> PWM 通道——本仓库验证固件即按此落地；待上游 `next` 合入后，本覆盖层可整体回退为只留 WPS。
+| net 灯 WAN 跟随（事件订阅、桥接回退）、WPS 会话 helper、WLAN 灯板级播种 | 已提交上游 PR #662 | 复用原生守护进程与 `rc.wps` 链路，无后台监听、无常驻 | 上游合入后可从本仓库对应脚本移除 |
 
 > ⚠️ **BOM 注意**：上游存在两批硬件，电源 / WLAN 互换方向、WPS GPIO（gpio0.5 vs gpio0.6）
 > 都可能不同。本固件只适合 **本机这一批**：power=gpio1.6、wlan=gpio1.13、wps=gpio0.6。
 > 刷机后若某颗灯失控，说明是另一批 BOM，不要在本仓库基础上继续叠加改动，应回退原厂灯位。
-
-> ⚠️ **过渡说明**：上游 `next` 已合入 `led-fttr` 与 mfd 方向位；shell 轮询服务因红线未合入，本仓库不跟进。
-> 电源/WLAN 对调与 WPS 增量是本机 BOM 专用，**不**进上游 PR；pwm-leds 光纤灯 + net 宽带灯映射待上游
-> `next` 合入对应 DTS 后，把脚本里的 pon/net 叠加移除，只保留本机必要的 GPIO 增量。
 
 ## 配置拼装（对齐 Nattsu39/ZWRT-builder）
 
@@ -141,10 +135,10 @@ configs/wifi-mt76.config   # MT7916 开源 mt76 无线驱动（kmod-mt7915e / mt
 │   ├── wifi-mt76.config               # MT7916 开源 mt76 驱动（取自 Nattsu39）
 │   └── kmod-exclusions.conf           # 无关硬件 kmod 裁剪规则（取自 Nattsu39）
 ├── scripts/
-│   ├── fix_g7615v2_lamps.py            # DTS 三灯映射 + LEDS_PWM 配置（节点级定位 + 校验，可重复执行）
-│   ├── patch_pon_wan_net_led.py        # net 灯改由 zte-pond 读 WAN 拨号状态三态驱动（方案 A）
-│   ├── patch_g7615v2_keys.py           # 绑定 WPS 键 gpio0.0 / 无线开关 gpio1.14(KEY_RFKILL)，直连原生 rfkill 翻转
-│   ├── patch_g7615v2_wlan_led.py       # 种子 WLAN 灯出厂默认段：netdev phy0-ap0(2G) link tx rx，LuCI 可改
+│   ├── fix_g7615v2_lamps.py            # 本机 BOM 增量：电源/WLAN GPIO 互换 + WPS 0.5→0.6（节点级定位 + 校验，幂等）
+│   ├── patch_pon_wan_net_led.py        # net 灯事件订阅 WAN 上行，桥接/透明回退 PON（zte-pond，无 UCI）
+│   ├── patch_g7615v2_wps_led.py        # 注入 WPS 会话灯 helper：轮询 wps_status，会话结束/兜底熄灭，不常驻
+│   ├── patch_g7615v2_wlan_led.py       # 板级播种 WLAN 灯出厂默认段：netdev phy0-ap0(2G) link tx rx，板名限定
 │   ├── patch-upstream.py              # 上游兼容性补丁（取自 Nattsu39，幂等）
 │   └── prune-kmods.py                 # 无关 kmod 裁剪（取自 Nattsu39）
 └── README.md
@@ -154,7 +148,7 @@ configs/wifi-mt76.config   # MT7916 开源 mt76 无线驱动（kmod-mt7915e / mt
 
 1. 检出本配置仓库；
 2. 克隆 `fxfall/ZWRT@next`（可在 Dispatch 界面改分支 / SHA）；
-3. 套用上游兼容补丁 + G7615V2 三灯映射补丁 + net 灯 WAN 状态源补丁；
+3. 套用上游兼容补丁 + 本机 BOM 灯位增量 + net 灯 WAN 跟随 / WPS helper / WLAN 播种补丁；
 4. feeds 更新安装、拼装 `.config`、`defconfig`、裁剪 kmod、`prereq`；
 5. `make download` 后 `make IGNORE_ERRORS=m -j` 编译；
 6. 把 `bin/targets/zte/zx279133/` 产物发布到本仓库 GitHub Release。
@@ -193,5 +187,6 @@ configs/wifi-mt76.config   # MT7916 开源 mt76 无线驱动（kmod-mt7915e / mt
 
 - 固件源码：<https://github.com/fxfall/ZWRT>
 - 灯位问题：<https://github.com/fxfall/ZWRT/issues/414>
+- 本次上游提交：<https://github.com/fxfall/ZWRT/pull/662>（net 灯 WAN 跟随、WPS 会话灯、WLAN 灯板级播种）
 - 已关闭的灯位 + 服务评审 PR（历史参考）：<https://github.com/fxfall/ZWRT/pull/583>
 - 对齐的云编译仓库：<https://github.com/Nattsu39/ZWRT-builder>
