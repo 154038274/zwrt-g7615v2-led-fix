@@ -125,7 +125,7 @@ jobs:
             echo "::warning::FORK_SYNC_TOKEN secret 未配置，跳过 fork 镜像同步"
             exit 0
           fi
-          FORK="https://x-access-token:${FORK_SYNC_TOKEN}@github.com/154038273/ZWRT.git"
+          FORK="https://x-access-token:${FORK_SYNC_TOKEN}@github.com/154038274/ZWRT.git"
           # next/master 作为上游镜像直接覆盖；fork 上的独立补丁分支
           # g7615v2/pwm-pon-led 不在此推送范围内，不会被改动。
           git -C zwrt push --force "$FORK" HEAD:next \

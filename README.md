@@ -12,9 +12,10 @@
 | --- | --- | --- | --- |
 | 电源灯 | gpio1.6 | `led-power` | 原生 LED 子系统（boot/upgrade） |
 | WLAN 灯 | gpio1.13 | `led-wlan` | 出厂默认 netdev `phy0-ap0`（2G, link tx rx）；DTS `phy0tpt` 兜底 |
-| 宽带灯 | gpio1.12 | `led-net` / `net` | `zte-pond` net 角色，按 WAN 拨号三态（未拨熄灭 / 拨号中闪 / 成功常亮） |
+| 宽带灯 | gpio1.12 | `led-net` / `net` | `zte-pond` net 角色，按 WAN 拨号三态（未拨熄灭 / 拨号中闪 / 成功常亮，已实测正常） |
 | 光纤接入灯 | PWM 通道 3（p0-13） | `led-pon` / `pon`，标准 `pwm-leds` | `zte-pond` pon 角色（无光熄灭 / 注册中 2Hz 闪 / O5 常亮） |
 | 光信号红灯 | gpio1.11 | `led-los` / `los` | `zte-pond` los 角色 |
+| 下联光（FTTR） | ZX279201 gpio1 | `led-fttr` / `fttr` | `zte-fttrd` 原生接管，上游已合入，fork 直接继承 |
 | WPS | gpio0.6 | `led-wps` | 原生 LED 子系统 |
 
 覆盖层脚本 `scripts/fix_g7615v2_lamps.py` 幂等执行：
@@ -144,10 +145,10 @@ configs/wifi-mt76.config   # MT7916 开源 mt76 无线驱动（kmod-mt7915e / mt
 5. `make download` 后 `make IGNORE_ERRORS=m -j` 编译；
 6. 把 `bin/targets/zte/zx279133/` 产物发布到本仓库 GitHub Release。
 
-### Fork 镜像同步（`154038273/ZWRT`）
+### Fork 镜像同步（`154038274/ZWRT`）
 
 定时/手动编译且上游有变动时，工作流把上游 `next`、`master` 镜像强推到 fork
-`154038273/ZWRT`（next/master 为纯上游镜像；fork 上的补丁分支
+`154038274/ZWRT`（next/master 为纯上游镜像；fork 上的补丁分支
 `g7615v2/pwm-pon-led` 不在推送范围内，不会被覆盖）。跨仓库推送用仓库 secret
 `FORK_SYNC_TOKEN`（需 `repo` 写权限）；secret 缺失时该步仅告警跳过，不影响编译。
 
