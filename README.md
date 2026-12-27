@@ -164,7 +164,10 @@ configs/wifi-mt76.config   # MT7916 开源 mt76 无线驱动（kmod-mt7915e / mt
 
 - **版本号**：`CONFIG_VERSION_CODE=r<工作流运行号>-<上游短SHA>`，计数随每次构建递增，旧固件计数恒更小，可被判定为“有新版本”。
 - **产物命名**：sysupgrade 镜像按 fwupdate 约定命名为 `...-sysupgrade-r<count>-<hash>.bin`，供检测正则匹配；资产 SHA-256 由 GitHub 在 `digest` 字段提供。
-- **路由器侧配置**：LuCI「固件更新」页把 GitHub 仓库填为本仓库；若路由器直连 GitHub 不通，可在该页填下载镜像 `mirror` 或 HTTP `proxy`。NAS 看板提供 `/api/fwupdate/latest`，返回与 GitHub `/releases/latest` 同形状的 JSON；把路由器 UCI `fwupdate.main.api_url` 指到该接口后，固件检查与下载都走 NAS 本地归档（看板直接下发同步下来的 sysupgrade 包，摘要取 Release 公布的 SHA-256），不再让路由器直连 GitHub 下载。
+- **出厂默认（脚本 `scripts/patch_g7615v2_fwupdate_defaults.py` 固化）**：写入出厂 `/etc/config/fwupdate`，刷机/恢复出厂不丢、LuCI 可改：
+  - `repo=154038274/zwrt-g7615v2-led-fix`：检查与下载直接走本仓库 GitHub Releases，sysupgrade 资产自带 SHA-256 `digest`。
+  - `device_match=g7615v2`：手动关键词子串匹配，命中镜像名 `...zte_g7615v2-...`。
+- **兜底**：`api_url`、`mirror`、`proxy` 均留空；路由器若直连 GitHub 不通，可在 LuCI 页填下载镜像 `mirror` 或 HTTP `proxy`。
 
 ## 使用步骤
 

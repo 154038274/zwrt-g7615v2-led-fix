@@ -176,6 +176,11 @@ jobs:
         run: |
           python3 "${{ github.workspace }}/scripts/patch_g7615v2_wlan_led.py" zwrt
 
+      - name: Seed fwupdate defaults (own releases repo + device keyword)
+        if: steps.check_upstream.outputs.skip != 'true'
+        run: |
+          python3 "${{ github.workspace }}/scripts/patch_g7615v2_fwupdate_defaults.py" zwrt
+
       - name: Update & install feeds
         if: steps.check_upstream.outputs.skip != 'true'
         working-directory: zwrt
