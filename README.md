@@ -164,7 +164,7 @@ configs/wifi-mt76.config   # MT7916 开源 mt76 无线驱动（kmod-mt7915e / mt
 
 - **版本号**：`CONFIG_VERSION_CODE=r<工作流运行号>-<上游短SHA>`，计数随每次构建递增，旧固件计数恒更小，可被判定为“有新版本”。
 - **产物命名**：sysupgrade 镜像按 fwupdate 约定命名为 `...-sysupgrade-r<count>-<hash>.bin`，供检测正则匹配；资产 SHA-256 由 GitHub 在 `digest` 字段提供。
-- **路由器侧配置**：LuCI「固件更新」页把 GitHub 仓库填为本仓库；若路由器直连 GitHub 不通，可在该页填下载镜像 `mirror` 或 HTTP `proxy`。NAS 看板另提供 `/api/fwupdate/latest`，返回与 GitHub `/releases/latest` 同形状的 JSON，可作为 `api_url` 指向。
+- **路由器侧配置**：LuCI「固件更新」页把 GitHub 仓库填为本仓库；若路由器直连 GitHub 不通，可在该页填下载镜像 `mirror` 或 HTTP `proxy`。NAS 看板提供 `/api/fwupdate/latest`，返回与 GitHub `/releases/latest` 同形状的 JSON；把路由器 UCI `fwupdate.main.api_url` 指到该接口后，固件检查与下载都走 NAS 本地归档（看板直接下发同步下来的 sysupgrade 包，摘要取 Release 公布的 SHA-256），不再让路由器直连 GitHub 下载。
 
 ## 使用步骤
 
