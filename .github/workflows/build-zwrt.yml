@@ -156,16 +156,6 @@ jobs:
         run: |
           python3 "${{ github.workspace }}/scripts/fix_g7615v2_lamps.py" zwrt
 
-      - name: Apply WAN-following net LED (zte-pond, bridge fallback)
-        if: steps.check_upstream.outputs.skip != 'true'
-        run: |
-          python3 "${{ github.workspace }}/scripts/patch_pon_wan_net_led.py" zwrt
-
-      - name: Hook G7615V2 WPS session LED feedback
-        if: steps.check_upstream.outputs.skip != 'true'
-        run: |
-          python3 "${{ github.workspace }}/scripts/patch_g7615v2_wps_led.py" zwrt
-
       - name: Seed G7615V2 WLAN lamp factory default (2G netdev, fork-only)
         if: steps.check_upstream.outputs.skip != 'true'
         run: |
@@ -268,20 +258,20 @@ jobs:
           body: |
             - 源码：`fxfall/ZWRT@${{ inputs.zwrt_ref || 'next' }}`（`${{ steps.zwrt.outputs.sha }}`）
             - 配置基线：`common.config` + `wifi-mt76.config`（对齐 Nattsu39/ZWRT-builder）
-            - 在原版基础上叠加的改动：
-              - 宽带灯 `green:net`（gpio1.12）由 `zte-pond` 事件订阅 `wan`/`wan6`/`wan_6` 跟随上行：在线常亮、拨号中闪烁、离线熄灭；桥接/透明模式自动回退跟随 PON 注册状态。复用原生守护进程，不新增进程、不起后台监听、不裸写 PWM。
-              - WPS 会话灯：PBC 会话期间闪烁，会话结束/超时/150s 兜底后熄灭；运行时发现 LED 与 hostapd，不写死板型与无线 phy。
-              - WLAN 灯出厂默认 netdev `phy0-ap0`（2.4G）`link tx rx`，LuCI 可改可删，删除后回退 DTS 原生 `phy0tpt` 触发；此项为本机 fork 私有播种，不进上游 PR。
+            - 随上游 `next` 基线继承：宽带灯 `green:net`（gpio1.12）由 `zte-pond` 事件订阅 WAN 上行、桥接/透明回退 PON；WPS 会话灯 PBC 期间闪烁、结束/兜底熄灭。
+            - 在原版基础上叠加的本机 fork 私有改动：
+              - 本机 BOM 批次 DTS 增量：电源/WLAN GPIO 互换 + WPS `gpio0.6`。
+              - WLAN 灯出厂默认 netdev `phy0-ap0`（2.4G）`link tx rx`，LuCI 可改可删，删除后回退 DTS 原生 `phy0tpt` 触发。
             - 实测灯位对照（GPIO_ACTIVE_LOW：0=亮，1=灭）：
 
             | 面板灯位 | GPIO | 绝对值 | sysfs 名 | 角色 |
             |---|---|---|---|---|
             | 电源 | gpio1.6 | 534 | green:power | 启动/升级 |
             | 无线（WLAN） | gpio1.13 | 541 | green:wlan | phy0-ap0 netdev（fork 私有播种） |
-            | 宽带 | gpio1.12 | 540 | green:net | zte-pond net |
+            | 宽带 | gpio1.12 | 540 | green:net | zte-pond net（上游继承） |
             | 光纤接入 | PWM3/p0-13 | — | green:pon | zte-pond pon（pwm-leds，反相） |
             | 光信号 | gpio1.11 | 539 | red:los | zte-pond los |
-            | WPS | gpio0.6 | 518 | green:wps | LED 子系统 |
+            | WPS | gpio0.6 | 518 | green:wps | LED 子系统；会话灯 helper 上游继承 |
             | 电话 | gpio1.10 | 538 | green:phone | zte-pond |
             | 存储（USB） | gpio0.13 | 525 | green:usb | LED 子系统 |
             | 2.5G 口 | gpio4.2 | 578 | green:lan1 | netdev |

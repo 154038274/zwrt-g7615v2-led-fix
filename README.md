@@ -12,51 +12,28 @@
 | --- | --- | --- | --- |
 | 电源灯 | gpio1.6 | `led-power` | 原生 LED 子系统（boot/upgrade） |
 | WLAN 灯 | gpio1.13 | `led-wlan` | fork 私有播种：netdev `phy0-ap0`（2.4G）`link tx rx`，LuCI 可删，删后回退 DTS `phy0tpt`；不进上游 PR |
-| 宽带灯 | gpio1.12 | `led-net` / `net` | `zte-pond` net 角色：拨号路由模式跟随 WAN 三态，桥接/透明模式回退跟随 PON 注册状态 |
+| 宽带灯 | gpio1.12 | `led-net` / `net` | `zte-pond` net 角色：拨号路由模式跟随 WAN 三态，桥接/透明回退 PON；上游 `next` 已合入（`b795858517`） |
 | 光纤接入灯 | PWM 通道 3（p0-13） | `led-pon` / `pon`，标准 `pwm-leds` | `zte-pond` pon 角色（无光熄灭 / 注册中 2Hz 闪 / O5 常亮），上游 `next` 已合入 |
 | 光信号红灯 | gpio1.11 | `led-los` / `los` | `zte-pond` los 角色 |
 | 下联光（FTTR） | ZX279201 gpio1 | `led-fttr` / `fttr` | `zte-fttrd` 原生接管，上游已合入，fork 直接继承 |
-| WPS | gpio0.6 | `led-wps` | 原生 LED 子系统；会话期由 helper 闪烁 |
+| WPS | gpio0.6 | `led-wps` | 原生 LED 子系统；会话期 helper 上游 `next` 已合入（`b795858517`），`gpio0.6` 为本机 BOM DTS 增量 |
 
 > 上游 `next` 已合入：`led-net`（gpio1.12）改名、PWM3 反相 `led-pon` 节点、WPS/rfkill 按键绑定、
-> `kmod-leds-pwm` 板级包。覆盖层 `scripts/fix_g7615v2_lamps.py` 只保留本机 BOM 批次增量：
+> `kmod-leds-pwm` 板级包，以及上面的 net 灯 WAN 跟随与 WPS 会话灯。覆盖层 `scripts/fix_g7615v2_lamps.py` 只保留本机 BOM 批次增量：
 
 1. 按本机 BOM 批次互换电源 / WLAN GPIO：电源 `gpio1.13→gpio1.6`、WLAN `gpio1.6→gpio1.13`，
    WLAN 节点保留 `phy0tpt` 原生触发；
 2. WPS `gpio0.5 → gpio0.6`。
 
-### 宽带灯跟随 WAN 上行（事件驱动，桥接回退；`scripts/patch_pon_wan_net_led.py`）
+### 宽带灯跟随 WAN 上行（上游已合入）
 
-原生 `zte-pond` 原本只看 PON 业务就绪标志决定 net 灯。这里让同一个守护进程常驻一条
-ubus 连接，订阅 `network.interface.wan` 与 v6 对象（标准 `wan6` / 厂商 `wan_6` 兼容），
-事件到达才刷新缓存状态，不做定时器轮询：
+net 灯 WAN 三态跟随（在线常亮 / 拨号闪烁 / 离线熄灭）与桥接、透明模式回退 PON 注册状态，
+已由上游 `next` 合入（`b795858517`，PR #662），随基线继承，本仓库不再保留对应注入脚本。
 
-| 上行状态 | net 灯 |
-| --- | --- |
-| 路由模式在线（`up` 且有 v4/v6 地址） | 常亮（2） |
-| 路由模式拨号中（`pending`，或 up 未拿到地址） | 闪烁（1，250/250 ms） |
-| 路由模式离线 | 熄灭（0） |
-| 桥接 / 透明（`proto=none`，或查不到 wan 对象） | 回退跟随 PON 注册状态 |
+### WPS 会话灯（上游已合入）
 
-- **自动判定、无 UCI 开关**：路由拨号走 WAN 三态，桥接/透明回退 PON；判定不挑机型，
-  只看 netifd 上报的 proto 与地址。
-- 仍是**同一个原生 `zte-pond` 守护进程**；**不新增第二个守护进程、不起后台 ubus 监听、
-  不写 shell 轮询、不裸写 PWM**。netifd 未起来时按 10 s 慢定时器重订阅；socket 异常
-  断开后释放重建。
-- 包依赖与链接仅加 `+libubox +libubus`，`zte-pond` 链接 `-lubox -lubus`。
-
-### WPS 会话灯（`scripts/patch_g7615v2_wps_led.py`）
-
-helper 放在 ZTE target base-files；核心包 `wifi-scripts` 只在 `40-wps_ap` 留两行委托：
-`wps_start` 前调 `precheck`、成功后调 `on`，`50-wps_sta` 不动；Active 匹配、轮询、
-单实例逻辑全在 helper 内：
-
-- PBC 启动后 WPS 灯闪烁；helper 轮询各 hostapd BSS 的 `wps_status`，任一会话处于
-  `Active` 即保持点亮，会话全部结束后熄灭；150 s 硬兜底。
-- 重复按压：`precheck` 查到已有 Active 会话就在 `wps_start` 前丢弃本次按键；helper
-  另带单实例锁，保留旧 watcher（丢新保旧），不起第二个会争抢灯态的并发 watcher。
-- LED classdev 与 hostapd 对象在运行时发现，脚本不写死板型与无线 phy 名；不起后台
-  ubus listener，会话结束即退出，不常驻。
+PBC 会话期间闪烁、会话结束 / 超时 / 兜底后熄灭的 helper，以及 `40-wps_ap` 的 precheck/on
+委托、单实例去重，已由上游 `next` 合入（`b795858517`，PR #662），随基线继承，本仓库不再保留对应注入脚本。
 
 > 面板按键（WPS 键 gpio0.0/`KEY_WPS_BUTTON`、无线开关 gpio1.14/`KEY_RFKILL`）已由上游
 > `next` 合入，本仓库不再打按键补丁。
@@ -88,7 +65,7 @@ U 盘实测（`058f:6387` Generic Mass Storage），面板共 2 个 USB-A 口：
 | WPS 键 gpio0.0/`KEY_WPS_BUTTON`、无线开关 gpio1.14/`KEY_RFKILL` 按键绑定 | 已合入 `next`（`b3e4a5ecde`） | 走系统原生 `rc.button` 热插拔链路 | 直接继承，脚本已删除 |
 | 7 个 shell 轮询服务（`zte-pon/wlan/internet-led` + `98-zte-status-led`） | 未合入 | 硬编码 `board_name`；1–3s 高频轮询 ubus；与原生 `zte-pond` / `phy0tpt` 冲突；绕过 `leds-pwm` 裸写 `pwmchip0/pwm3` | 不保留、不再提交同类脚本 |
 | 电源 / 无线 `gpio1.6` ↔ `gpio1.13` 对调并删除 `phy0tpt` | 未合入 | 存在 `#86` 与 `#180/#414` 批次 BOM 分歧，单向翻转会破坏 `#86` 批次；且会移除内核原生无线触发 | 本固件按本机批次对调电源/WLAN GPIO（power=1.6、wlan=1.13），但**保留** `phy0tpt`；此对调不进上游 PR |
-| net 灯 WAN 跟随（事件订阅、桥接回退）、WPS 会话 helper | 已提交上游 PR #662 | 复用原生守护进程与 `rc.wps` 链路，无后台监听、无常驻；PR 不含 WLAN 改动 | 上游合入后可从本仓库对应脚本移除 |
+| net 灯 WAN 跟随（事件订阅、桥接回退）、WPS 会话 helper | 已合入 `next`（`b795858517`，PR #662） | 复用原生守护进程与 `rc.wps` 链路，无后台监听、无常驻；PR 不含 WLAN 改动 | 随基线继承，本仓库不再保留对应注入脚本 |
 | WLAN 灯 2.4G netdev 播种（`phy0-ap0`） | 不进上游 PR | 一颗灯只能绑一个 netdev，无常驻进程无法双频合并；仅本机 fork 由 builder 脚本注入 | 永久保留在本仓库，不提交上游 |
 
 > ⚠️ **BOM 注意**：上游存在两批硬件，电源 / WLAN 互换方向、WPS GPIO（gpio0.5 vs gpio0.6）
@@ -126,9 +103,8 @@ configs/wifi-mt76.config   # MT7916 开源 mt76 无线驱动（kmod-mt7915e / mt
 │   └── kmod-exclusions.conf           # 无关硬件 kmod 裁剪规则（取自 Nattsu39）
 ├── scripts/
 │   ├── fix_g7615v2_lamps.py            # 本机 BOM 增量：电源/WLAN GPIO 互换 + WPS 0.5→0.6（节点级定位 + 校验，幂等）
-│   ├── patch_pon_wan_net_led.py        # net 灯事件订阅 WAN 上行，桥接/透明回退 PON（zte-pond，无 UCI）
-│   ├── patch_g7615v2_wps_led.py        # base-files 落 WPS 会话灯 helper：轮询 wps_status，单实例，会话结束/兜底熄灭
 │   ├── patch_g7615v2_wlan_led.py      # fork 私有：WLAN 灯 2.4G netdev 播种（phy0-ap0），不进上游 PR
+│   ├── patch_g7615v2_fwupdate_defaults.py # fork 私有：fwupdate 出厂默认指向本仓库 Releases + 型号关键词
 │   ├── patch-upstream.py              # 上游兼容性补丁（取自 Nattsu39，幂等）
 │   └── prune-kmods.py                 # 无关 kmod 裁剪（取自 Nattsu39）
 └── README.md
@@ -138,7 +114,7 @@ configs/wifi-mt76.config   # MT7916 开源 mt76 无线驱动（kmod-mt7915e / mt
 
 1. 检出本配置仓库；
 2. 克隆 `fxfall/ZWRT@next`（可在 Dispatch 界面改分支 / SHA）；
-3. 套用上游兼容补丁 + 本机 BOM 灯位增量 + net 灯 WAN 跟随 / WPS helper；
+3. 套用上游兼容补丁 + 本机 BOM DTS 增量 + WLAN 2.4G netdev 私有播种；
 4. feeds 更新安装、拼装 `.config`、`defconfig`、裁剪 kmod、`prereq`；
 5. `make download` 后 `make IGNORE_ERRORS=m -j` 编译；
 6. 把 `bin/targets/zte/zx279133/` 产物发布到本仓库 GitHub Release。
@@ -177,6 +153,6 @@ configs/wifi-mt76.config   # MT7916 开源 mt76 无线驱动（kmod-mt7915e / mt
 
 - 固件源码：<https://github.com/fxfall/ZWRT>
 - 灯位问题：<https://github.com/fxfall/ZWRT/issues/414>
-- 本次上游提交：<https://github.com/fxfall/ZWRT/pull/662>（仅 net 灯 WAN 跟随、WPS 会话灯；WLAN 2.4G netdev 播种为本仓库私有，未进 PR）
+- 上游合入：<https://github.com/fxfall/ZWRT/pull/662>（net 灯 WAN 跟随、WPS 会话灯）已合入 `next`（提交 `b795858517`）；WLAN 2.4G netdev 播种为本仓库私有，未进上游
 - 已关闭的灯位 + 服务评审 PR（历史参考）：<https://github.com/fxfall/ZWRT/pull/583>
 - 对齐的云编译仓库：<https://github.com/Nattsu39/ZWRT-builder>
