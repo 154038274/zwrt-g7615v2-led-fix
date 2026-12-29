@@ -5,23 +5,26 @@ WPS session feedback lamp for the ZTE ZXHN G7615V2 (vid=77).
 The WPS lamp ships with no LED trigger and goes dark for the whole PBC session.
 There is no kernel WPS LED trigger; the session state is derived in userspace.
 
-This extends the existing rc.button/wps -> rc.wps chain only (no new resident
-daemon, no kernel kmod, no background ubus listener):
+The helper lives in the ZTE target base-files. The only touch to the upstream
+core `wifi-scripts` package is two delegation lines in the AP-side starter
+`40-wps_ap` (a `precheck` before wps_start, an `on` after it); all Active
+matching, polling and the single-instance guard live in the helper.
+`50-wps_sta` is left untouched. No resident daemon, no kernel kmod, no
+background ubus listener:
 
-  - `/etc/wps-led.sh on`  : start PBC -> blink the WPS lamp (timer trigger).
-  - one-shot watcher      : polls `wps_status` on every hostapd BSS; the lamp
-                            stays on while any BSS is in a PBC session, and goes
-                            out once sessions end, with a 150 s hard fallback cap.
-  - `/etc/wps-led.sh off` : extinguish the lamp.
+  - `/etc/wps-led.sh precheck` : exit 1 if a PBC session is already Active,
+                                 so the repeat press is dropped before start.
+  - `/etc/wps-led.sh on`       : blink the WPS lamp while a session runs.
+  - one-shot watcher           : polls `wps_status` on every hostapd BSS; the
+                                  lamp stays on while any BSS is in a session,
+                                  and goes out once sessions end (150 s cap).
+  - single-instance guard      : a repeat press keeps the ongoing watcher
+                                 (drop-new); no second concurrent watcher
+                                 fighting over the LED is started.
 
 The LED classdev and hostapd objects are discovered at runtime, so the script
-carries no fixed board name or radio phy name. The hook lives in `40-wps_ap`
-(the AP-side PBC starter already shipped by the wifi-scripts package);
-`50-wps_sta` is left untouched. The watcher exits after the session ends, so
-nothing stays running.
-
-The script is idempotent and aborts loudly if the upstream layout no longer
-matches.
+carries no fixed board name or radio phy name. The script is idempotent and
+aborts loudly if the upstream layout no longer matches.
 
 Usage:
     python3 patch_g7615v2_wps_led.py <zwrt_dir>
@@ -34,7 +37,8 @@ import stat
 import sys
 from pathlib import Path
 
-WIFI_SCRIPTS_REL = "package/network/config/wifi-scripts/files"
+WIFI_REL = "package/network/config/wifi-scripts/files"
+BASEFILES_REL = "target/linux/zte/zx279133/base-files"
 HELPER_REL = "etc/wps-led.sh"
 AP_SCRIPT_REL = "etc/rc.wps/40-wps_ap"
 
@@ -44,18 +48,30 @@ HELPER_SCRIPT = """\
 # WPS lamp blinks while any hostapd BSS is in a PBC session, and goes out on
 # success, on session end, or after the hard fallback cap. The LED classdev
 # and hostapd objects are discovered at runtime, so this script carries no
-# fixed board names.
+# fixed board name or radio phy name.
+#
+# Subcommands:
+#   precheck  exit 1 if a PBC session is already Active (drop the repeat
+#             press before wps_start); exit 0 otherwise.
+#   on        start the blinking watcher. Single-instance: a repeat press
+#             keeps the ongoing watcher (drop-new); no second concurrent
+#             watcher that would fight over the LED is started.
+#   off       extinguish the lamp.
+#   watch_session  internal poll loop detached by `on`.
 
 BLINK_MS=250
 MAX_SEC=150
 POLL_SEC=2
+PIDFILE=/tmp/wps-led.watch.pid
 
-# Discover the WPS LED classdev (e.g. green:wps); nothing to drive otherwise.
 LED=""
-for cand in /sys/class/leds/*:wps; do
-\t[ -e "$cand" ] && { LED="$cand"; break; }
-done
-[ -n "$LED" ] || exit 0
+
+discover_led() {
+\tLED=""
+\tfor cand in /sys/class/leds/*:wps; do
+\t\t[ -e "$cand" ] && { LED="$cand"; break; }
+\tdone
+}
 
 led_on() {
 \techo timer > "$LED/trigger"
@@ -83,7 +99,18 @@ wps_active() {
 \treturn 1
 }
 
+watch_alive() {
+\t[ -f "$PIDFILE" ] || return 1
+\tlocal pid
+\tpid="$(cat "$PIDFILE" 2>/dev/null)"
+\t[ -n "$pid" ] || return 1
+\tkill -0 "$pid" 2>/dev/null
+}
+
 watch_session() {
+\techo $$ > "$PIDFILE"
+\ttrap 'rm -f "$PIDFILE"' EXIT
+
 \tlocal start ever_active=0
 \tstart=$(date +%s)
 
@@ -101,14 +128,26 @@ watch_session() {
 }
 
 case "$1" in
+\tprecheck)
+\t\twps_active && exit 1
+\t\texit 0
+\t\t;;
 \ton)
+\t\tdiscover_led
+\t\t[ -n "$LED" ] || exit 0
+\t\tif watch_alive; then
+\t\t\texit 0
+\t\tfi
 \t\tled_on
 \t\tsetsid sh "$0" watch_session </dev/null >/dev/null 2>&1 &
 \t\t;;
 \toff)
+\t\tdiscover_led
+\t\t[ -n "$LED" ] || exit 0
 \t\tled_off
 \t\t;;
 \twatch_session)
+\t\tdiscover_led
 \t\twatch_session
 \t\t;;
 esac
@@ -126,6 +165,7 @@ AP_ORIGINAL_TAIL = (
 
 AP_PATCHED_TAIL = (
     "[ \"$SEEN\" -ge 3 ] && exit 1\n"
+    "/etc/wps-led.sh precheck || exit 1\n"
     "wps_done=0\n"
     "ubusobjs=\"$( ubus -S list hostapd.* )\"\n"
     "for ubusobj in $ubusobjs; do\n"
@@ -136,8 +176,8 @@ AP_PATCHED_TAIL = (
 )
 
 
-def write_helper(files: Path) -> None:
-    helper = files / HELPER_REL
+def write_helper(base: Path) -> None:
+    helper = base / HELPER_REL
     helper.parent.mkdir(parents=True, exist_ok=True)
     helper.write_text(HELPER_SCRIPT, encoding="utf-8")
     os.chmod(helper, stat.S_IRWXU | stat.S_IRGRP | stat.S_IXGRP |
@@ -152,36 +192,41 @@ def patch_ap_script(text: str) -> str:
     return text.replace(AP_ORIGINAL_TAIL, AP_PATCHED_TAIL, 1)
 
 
-def verify(files: Path) -> None:
-    helper = files / HELPER_REL
+def verify(wifi: Path, base: Path) -> None:
+    helper = base / HELPER_REL
     if not helper.is_file():
-        sys.exit("[wps-led] helper not written")
+        sys.exit("[wps-led] helper not written to base-files")
     if os.name == "posix":
         mode = helper.stat().st_mode
         if not (mode & stat.S_IXUSR):
             sys.exit("[wps-led] helper is not executable")
 
-    ap = files / AP_SCRIPT_REL
+    ap = wifi / AP_SCRIPT_REL
     text = ap.read_text(encoding="utf-8")
+    if "/etc/wps-led.sh precheck" not in text:
+        sys.exit("[wps-led] 40-wps_ap missing precheck delegation")
     if "/etc/wps-led.sh on" not in text:
         sys.exit("[wps-led] 40-wps_ap not hooked to wps-led.sh")
     if "wps_done" not in text:
         sys.exit("[wps-led] 40-wps_ap upstream flow altered unexpectedly")
+    if '"pbc_status":"Active"' in text:
+        sys.exit("[wps-led] 40-wps_ap should delegate Active matching to the helper")
 
 
 def main() -> int:
     root = Path(sys.argv[1]) if len(sys.argv) > 1 else Path(".")
-    files = root / WIFI_SCRIPTS_REL
-    if not files.is_dir():
-        sys.exit(f"[wps-led] wifi-scripts files dir not found: {files}")
+    wifi = root / WIFI_REL
+    base = root / BASEFILES_REL
+    if not wifi.is_dir():
+        sys.exit(f"[wps-led] wifi-scripts files dir not found: {wifi}")
 
-    write_helper(files)
+    write_helper(base)
 
-    ap = files / AP_SCRIPT_REL
+    ap = wifi / AP_SCRIPT_REL
     text = patch_ap_script(ap.read_text(encoding="utf-8"))
     ap.write_text(text, encoding="utf-8")
 
-    verify(files)
+    verify(wifi, base)
     print("[wps-led] OK: WPS lamp blinks during PBC, off on session end/timeout/fallback")
     return 0
 

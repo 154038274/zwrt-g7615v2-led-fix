@@ -5,15 +5,16 @@ the WAN uplink, event-driven via netifd ubus, with an automatic bridge/
 transparent fallback to the PON registration state.
 
 Mode (net LED, role `net`):
-  2 = solid : wan / wan_6 online (up, has address)
+  2 = solid : wan / wan6 (or wan_6) online (up, has address)
   1 = blink : pending (dialing) or up without an address yet
   0 = off   : routed uplink down
   -2 bridge/transparent (proto "none", or no wan object) : hand back to PON
 
 The daemon keeps one persistent ubus context, subscribes to the
-`network.interface.wan` and `network.interface.wan_6` objects, and refreshes
-the cached state only when an event dirties it. There is no shell polling
-loop, no second daemon, and no UCI switch: routed uplink follows WAN, bridged
+`network.interface.wan` object and to whichever v6 object exists
+(`network.interface.wan6` / `network.interface.wan_6`), and refreshes the
+cached state only when an event dirties it. There is no shell polling loop,
+no second daemon, and no UCI switch: routed uplink follows WAN, bridged
 uplink follows PON automatically, with no model-specific check.
 
 The script is idempotent and aborts loudly if the upstream source no longer
@@ -52,11 +53,13 @@ H_FWD_ADD = H_FWD_ANCHOR + (
 
 H_CTX_ANCHOR = "\tbool led_net_uci_owned;\n"
 H_CTX_ADD = H_CTX_ANCHOR + (
-    "\tint8_t led_net_wan_mode;    /* -1 unknown/bridge, 0 off, 1 dialing, 2 online */\n"
+    "\tint8_t led_net_wan_mode;    /* -1 unknown, -2 bridged/transparent, 0 off, 1 dialing, 2 online */\n"
     "\tbool led_net_wan_dirty;     /* netifd event arrived: refresh WAN state once */\n"
     "\tstruct ubus_context *led_net_ubus;\n"
     "\tstruct ubus_subscriber *led_net_sub_wan;\n"
     "\tstruct ubus_subscriber *led_net_sub_wan6;\n"
+    "\tbool led_net_sub_wan_ok;    /* wan subscriber currently bound to an object */\n"
+    "\tbool led_net_sub_wan6_ok;   /* v6 subscriber currently bound to an object */\n"
     "\tuint64_t next_net_resub_ms;\n"
 )
 
@@ -84,6 +87,8 @@ MAIN_INIT_ADD = MAIN_INIT_ANCHOR + (
     "\tctx->led_net_ubus = NULL;\n"
     "\tctx->led_net_sub_wan = NULL;\n"
     "\tctx->led_net_sub_wan6 = NULL;\n"
+    "\tctx->led_net_sub_wan_ok = false;\n"
+    "\tctx->led_net_sub_wan6_ok = false;\n"
     "\tctx->next_net_resub_ms = 0;\n"
 )
 
@@ -93,205 +98,267 @@ HELPER_BLOCK = """\
 /*
  * WAN uplink state for the net (broadband) LED. The daemon subscribes to the
  * netifd interface objects and refreshes on their up/down/address events instead
- * of polling on a timer. The IPv4 (`wan`) and IPv6 (`wan_6`) objects are both
- * considered. A bridged/transparent uplink (proto "none", or no wan object)
- * hands the lamp back to the PON registration state.
+ * of polling on a timer. The IPv4 (`wan`) object and the IPv6 object
+ * (`wan6` / `wan_6`) are both considered. A bridged/transparent uplink
+ * (proto "none", or no wan object) hands the lamp back to the PON state.
  */
 enum { WAN_IF_UP, WAN_IF_PENDING, WAN_IF_V4, WAN_IF_V6, WAN_IF_PROTO, __WAN_IF_MAX };
 static const struct blobmsg_policy wan_if_policy[] = {
-\t[WAN_IF_UP]      = { .name = "up",       .type = BLOBMSG_TYPE_BOOL },
-\t[WAN_IF_PENDING] = { .name = "pending",  .type = BLOBMSG_TYPE_BOOL },
-\t[WAN_IF_V4]      = { .name = "ipv4-address", .type = BLOBMSG_TYPE_ARRAY },
-\t[WAN_IF_V6]      = { .name = "ipv6-address", .type = BLOBMSG_TYPE_ARRAY },
-\t[WAN_IF_PROTO]   = { .name = "proto",    .type = BLOBMSG_TYPE_STRING },
+	[WAN_IF_UP]      = { .name = "up",       .type = BLOBMSG_TYPE_BOOL },
+	[WAN_IF_PENDING] = { .name = "pending",  .type = BLOBMSG_TYPE_BOOL },
+	[WAN_IF_V4]      = { .name = "ipv4-address", .type = BLOBMSG_TYPE_ARRAY },
+	[WAN_IF_V6]      = { .name = "ipv6-address", .type = BLOBMSG_TYPE_ARRAY },
+	[WAN_IF_PROTO]   = { .name = "proto",    .type = BLOBMSG_TYPE_STRING },
 };
 
 struct wan_if_cb_data {
-\tbool up;
-\tbool pending;
-\tbool v4;
-\tbool v6;
-\tchar proto[16];
+	bool up;
+	bool pending;
+	bool v4;
+	bool v6;
+	char proto[16];
 };
 
 static struct zte_pond_ctx *g_led_net_ctx;
 
 static void wan_if_cb(struct ubus_request *req, int type,
-\t\t      struct blob_attr *msg)
+		      struct blob_attr *msg)
 {
-\tstruct wan_if_cb_data *d = req->priv;
-\tstruct blob_attr *tb[__WAN_IF_MAX];
+	struct wan_if_cb_data *d = req->priv;
+	struct blob_attr *tb[__WAN_IF_MAX];
 
-\t(void)type;
-\tif (!msg || !d)
-\t\treturn;
-\tmemset(tb, 0, sizeof(tb));
-\tif (blobmsg_parse(wan_if_policy, __WAN_IF_MAX, tb,
-\t\t\t  blob_data(msg), blob_len(msg)) != 0)
-\t\treturn;
-\tif (tb[WAN_IF_UP])
-\t\td->up = blobmsg_get_bool(tb[WAN_IF_UP]);
-\tif (tb[WAN_IF_PENDING])
-\t\td->pending = blobmsg_get_bool(tb[WAN_IF_PENDING]);
-\tif (tb[WAN_IF_V4])
-\t\td->v4 = blobmsg_data_len(tb[WAN_IF_V4]) > 0;
-\tif (tb[WAN_IF_V6])
-\t\td->v6 = blobmsg_data_len(tb[WAN_IF_V6]) > 0;
-\tif (tb[WAN_IF_PROTO]) {
-\t\tconst char *p = blobmsg_get_string(tb[WAN_IF_PROTO]);
+	(void)type;
+	if (!msg || !d)
+		return;
+	memset(tb, 0, sizeof(tb));
+	if (blobmsg_parse(wan_if_policy, __WAN_IF_MAX, tb,
+			  blob_data(msg), blob_len(msg)) != 0)
+		return;
+	if (tb[WAN_IF_UP])
+		d->up = blobmsg_get_bool(tb[WAN_IF_UP]);
+	if (tb[WAN_IF_PENDING])
+		d->pending = blobmsg_get_bool(tb[WAN_IF_PENDING]);
+	if (tb[WAN_IF_V4])
+		d->v4 = blobmsg_data_len(tb[WAN_IF_V4]) > 0;
+	if (tb[WAN_IF_V6])
+		d->v6 = blobmsg_data_len(tb[WAN_IF_V6]) > 0;
+	if (tb[WAN_IF_PROTO]) {
+		const char *p = blobmsg_get_string(tb[WAN_IF_PROTO]);
 
-\t\tstrncpy(d->proto, p ? p : "", sizeof(d->proto) - 1);
-\t\td->proto[sizeof(d->proto) - 1] = '\\0';
-\t}
+		strncpy(d->proto, p ? p : "", sizeof(d->proto) - 1);
+		d->proto[sizeof(d->proto) - 1] = '\\0';
+	}
 }
 
 static int wan_if_query(struct ubus_context *ub, const char *obj,
-\t\t\tstruct wan_if_cb_data *d)
+			struct wan_if_cb_data *d)
 {
-\tstruct blob_buf b = { 0 };
-\tuint32_t id = 0;
+	struct blob_buf b = { 0 };
+	uint32_t id = 0;
 
-\tmemset(d, 0, sizeof(*d));
-\tblob_buf_init(&b, 0);
-\tif (ubus_lookup_id(ub, obj, &id) != UBUS_STATUS_OK)
-\t\tgoto out;
-\tif (ubus_invoke(ub, id, "status", b.head, wan_if_cb, d, 200) !=
-\t    UBUS_STATUS_OK)
-\t\tgoto out;
-\tblob_buf_free(&b);
-\treturn 0;
+	memset(d, 0, sizeof(*d));
+	blob_buf_init(&b, 0);
+	if (ubus_lookup_id(ub, obj, &id) != UBUS_STATUS_OK)
+		goto out;
+	if (ubus_invoke(ub, id, "status", b.head, wan_if_cb, d, 30) !=
+	    UBUS_STATUS_OK)
+		goto out;
+	blob_buf_free(&b);
+	return 0;
 out:
-\tblob_buf_free(&b);
-\treturn -1;
+	blob_buf_free(&b);
+	return -1;
 }
 
 /* 2 online, 1 dialing, 0 off, -2 bridged/transparent, -1 query error */
 static int wan_if_link_mode(struct zte_pond_ctx *ctx)
 {
-\tstruct ubus_context *ub = ctx->led_net_ubus;
-\tstruct wan_if_cb_data wan, wan6;
-\tbool online = false, dialing = false, have_any = false, routed = false;
+	struct ubus_context *ub = ctx->led_net_ubus;
+	struct wan_if_cb_data wan, v6;
+	bool online = false, dialing = false, have_any = false, routed = false;
 
-\tif (!ub)
-\t\treturn -1;
+	if (!ub)
+		return -1;
 
-\tif (wan_if_query(ub, "network.interface.wan", &wan) == 0) {
-\t\thave_any = true;
-\t\tif (wan.proto[0] && strcmp(wan.proto, "none") != 0)
-\t\t\trouted = true;
-\t\tif (wan.up && wan.v4)
-\t\t\tonline = true;
-\t\tif (wan.pending)
-\t\t\tdialing = true;
-\t}
-\tif (wan_if_query(ub, "network.interface.wan_6", &wan6) == 0) {
-\t\thave_any = true;
-\t\tif (wan6.up && wan6.v6)
-\t\t\tonline = true;
-\t\tif (wan6.pending)
-\t\t\tdialing = true;
-\t}
-\tif (!have_any || !routed)
-\t\treturn -2;
-\treturn online ? 2 : dialing ? 1 : 0;
+	if (wan_if_query(ub, "network.interface.wan", &wan) == 0) {
+		have_any = true;
+		if (wan.proto[0] && strcmp(wan.proto, "none") != 0)
+			routed = true;
+		if (wan.up && wan.v4)
+			online = true;
+		if (wan.pending)
+			dialing = true;
+	}
+	/* DHCPv6/IPoE/static IPv6 may expose either the standard `wan6`
+	 * object or the vendor `wan_6` one; merge whichever exists. */
+	if (wan_if_query(ub, "network.interface.wan6", &v6) != 0)
+		wan_if_query(ub, "network.interface.wan_6", &v6);
+	if (v6.up || v6.pending || v6.proto[0]) {
+		have_any = true;
+		if (v6.proto[0] && strcmp(v6.proto, "none") != 0)
+			routed = true;
+		if (v6.up && v6.v6)
+			online = true;
+		if (v6.pending)
+			dialing = true;
+	}
+	if (!have_any || !routed)
+		return -2;
+	return online ? 2 : dialing ? 1 : 0;
 }
 
 static int led_net_wan_cb(struct ubus_context *ub, struct ubus_object *obj,
-\t\t\t  struct ubus_request_data *req, const char *type,
-\t\t\t  struct blob_attr *msg)
+			  struct ubus_request_data *req, const char *type,
+			  struct blob_attr *msg)
 {
-\t(void)ub; (void)obj; (void)req; (void)type; (void)msg;
-\tif (g_led_net_ctx)
-\t\tg_led_net_ctx->led_net_wan_dirty = true;
-\treturn 0;
+	(void)ub; (void)obj; (void)req; (void)type; (void)msg;
+	if (g_led_net_ctx)
+		g_led_net_ctx->led_net_wan_dirty = true;
+	return 0;
 }
 
 static void led_net_wan_remove_cb(struct ubus_context *ub,
-\t\t\t\t  struct ubus_subscriber *sub, uint32_t id)
+				  struct ubus_subscriber *sub, uint32_t id)
 {
-\t(void)ub; (void)sub; (void)id;
+	(void)ub; (void)id;
+	if (!g_led_net_ctx || !sub)
+		return;
+	if (sub == g_led_net_ctx->led_net_sub_wan)
+		g_led_net_ctx->led_net_sub_wan_ok = false;
+	else if (sub == g_led_net_ctx->led_net_sub_wan6)
+		g_led_net_ctx->led_net_sub_wan6_ok = false;
+	g_led_net_ctx->led_net_wan_dirty = true;
 }
 
-static void led_net_sub_setup_one(struct ubus_context *ub,
-\t\t\t\t  struct ubus_subscriber *sub, const char *obj)
+static bool led_net_sub_add_object(struct ubus_context *ub,
+				   struct ubus_subscriber *sub,
+				   const char *obj)
 {
-\tuint32_t id;
+	uint32_t id;
 
-\tmemset(sub, 0, sizeof(*sub));
-\tsub->cb = led_net_wan_cb;
-\tsub->remove_cb = led_net_wan_remove_cb;
-\tif (ubus_lookup_id(ub, obj, &id) != UBUS_STATUS_OK)
-\t\treturn;
-\tif (ubus_register_subscriber(ub, sub) != UBUS_STATUS_OK)
-\t\treturn;
-\tubus_subscribe(ub, sub, id);
+	if (ubus_lookup_id(ub, obj, &id) != UBUS_STATUS_OK)
+		return false;
+	return ubus_subscribe(ub, sub, id) == UBUS_STATUS_OK;
+}
+
+static bool led_net_sub_setup(struct ubus_context *ub,
+			      struct ubus_subscriber **subp, bool *ok,
+			      const char *const *objs, size_t n)
+{
+	struct ubus_subscriber *sub;
+	size_t i, hits = 0;
+
+	*ok = false;
+	if (*subp) {
+		ubus_unregister_subscriber(ub, *subp);
+		free(*subp);
+		*subp = NULL;
+	}
+	sub = calloc(1, sizeof(*sub));
+	if (!sub)
+		return false;
+	sub->cb = led_net_wan_cb;
+	sub->remove_cb = led_net_wan_remove_cb;
+	if (ubus_register_subscriber(ub, sub) != UBUS_STATUS_OK) {
+		free(sub);
+		return false;
+	}
+	for (i = 0; i < n; i++)
+		if (led_net_sub_add_object(ub, sub, objs[i]))
+			hits++;
+	if (!hits) {
+		ubus_unregister_subscriber(ub, sub);
+		free(sub);
+		return false;
+	}
+	*subp = sub;
+	*ok = true;
+	return true;
+}
+
+static void led_net_teardown(struct zte_pond_ctx *ctx)
+{
+	if (ctx->led_net_ubus) {
+		if (ctx->led_net_sub_wan) {
+			ubus_unregister_subscriber(ctx->led_net_ubus,
+						   ctx->led_net_sub_wan);
+			free(ctx->led_net_sub_wan);
+		}
+		if (ctx->led_net_sub_wan6) {
+			ubus_unregister_subscriber(ctx->led_net_ubus,
+						   ctx->led_net_sub_wan6);
+			free(ctx->led_net_sub_wan6);
+		}
+		ubus_free(ctx->led_net_ubus);
+	}
+	ctx->led_net_ubus = NULL;
+	ctx->led_net_sub_wan = NULL;
+	ctx->led_net_sub_wan6 = NULL;
+	ctx->led_net_sub_wan_ok = false;
+	ctx->led_net_sub_wan6_ok = false;
 }
 
 static void led_net_ubus_setup(struct zte_pond_ctx *ctx)
 {
-\tstruct ubus_context *ub;
+	static const char *wan_objs[] = { "network.interface.wan" };
+	static const char *wan6_objs[] = { "network.interface.wan6",
+					   "network.interface.wan_6" };
+	struct ubus_context *ub;
 
-\tif (ctx->led_net_ubus)
-\t\treturn;
-\tub = ubus_connect(NULL);
-\tif (!ub)
-\t\treturn;
-\tctx->led_net_ubus = ub;
-\tg_led_net_ctx = ctx;
-\tctx->led_net_sub_wan = calloc(1, sizeof(*ctx->led_net_sub_wan));
-\tctx->led_net_sub_wan6 = calloc(1, sizeof(*ctx->led_net_sub_wan6));
-\tif (ctx->led_net_sub_wan)
-\t\tled_net_sub_setup_one(ub, ctx->led_net_sub_wan,
-\t\t\t\t      "network.interface.wan");
-\tif (ctx->led_net_sub_wan6)
-\t\tled_net_sub_setup_one(ub, ctx->led_net_sub_wan6,
-\t\t\t\t      "network.interface.wan_6");
-\tctx->led_net_wan_dirty = true;
+	if (ctx->led_net_ubus)
+		return;
+	ub = ubus_connect(NULL);
+	if (!ub)
+		return;
+	ctx->led_net_ubus = ub;
+	g_led_net_ctx = ctx;
+	led_net_sub_setup(ub, &ctx->led_net_sub_wan,
+			  &ctx->led_net_sub_wan_ok, wan_objs, 1);
+	led_net_sub_setup(ub, &ctx->led_net_sub_wan6,
+			  &ctx->led_net_sub_wan6_ok, wan6_objs, 2);
+	ctx->led_net_wan_dirty = true;
 }
 
 static int net_mode_wan_or_pon(struct zte_pond_ctx *ctx, int8_t pon_net_mode)
 {
-\tint w;
-\tuint64_t now;
+	int w;
+	uint64_t now;
 
-\tnow = zte_mono_ms();
-\tif (!ctx->led_net_ubus && now >= ctx->next_net_resub_ms) {
-\t\tctx->next_net_resub_ms = now + 10000ULL;
-\t\tled_net_ubus_setup(ctx);
-\t}
-\tif (!ctx->led_net_ubus)
-\t\treturn pon_net_mode;
+	now = zte_mono_ms();
+	if (!ctx->led_net_ubus && now >= ctx->next_net_resub_ms) {
+		ctx->next_net_resub_ms = now + 10000ULL;
+		led_net_ubus_setup(ctx);
+	}
+	if (!ctx->led_net_ubus)
+		return pon_net_mode;
 
-\t/* Connected but no interface object bound yet (netifd not up): retry the
-\t * subscription on the same slow timer instead of reconnecting each pass. */
-\tif (!ctx->led_net_sub_wan && !ctx->led_net_sub_wan6) {
-\t\tif (now >= ctx->next_net_resub_ms) {
-\t\t\tctx->next_net_resub_ms = now + 10000ULL;
-\t\t\tubus_free(ctx->led_net_ubus);
-\t\t\tfree(ctx->led_net_sub_wan);
-\t\t\tfree(ctx->led_net_sub_wan6);
-\t\t\tctx->led_net_ubus = NULL;
-\t\t\tctx->led_net_sub_wan = NULL;
-\t\t\tctx->led_net_sub_wan6 = NULL;
-\t\t\tled_net_ubus_setup(ctx);
-\t\t}
-\t\tif (!ctx->led_net_ubus)
-\t\t\treturn pon_net_mode;
-\t}
+	/* Connected but at least one interface object is unbound yet (netifd
+	 * not up, or a subscribed object was removed): retry the subscription
+	 * on the same slow timer instead of reconnecting each pass. */
+	if (!ctx->led_net_sub_wan_ok || !ctx->led_net_sub_wan6_ok) {
+		if (now >= ctx->next_net_resub_ms) {
+			ctx->next_net_resub_ms = now + 10000ULL;
+			led_net_teardown(ctx);
+			led_net_ubus_setup(ctx);
+		}
+		if (!ctx->led_net_ubus)
+			return pon_net_mode;
+	}
 
-\tif (ctx->led_net_wan_dirty) {
-\t\tctx->led_net_wan_dirty = false;
-\t\tw = wan_if_link_mode(ctx);
-\t\tif (w == -2) {          /* bridged/transparent: keep the PON state */
-\t\t\tctx->led_net_wan_mode = -1;
-\t\t\treturn pon_net_mode;
-\t\t}
-\t\tif (w >= 0)
-\t\t\tctx->led_net_wan_mode = w;
-\t}
-\treturn ctx->led_net_wan_mode >= 0 ? ctx->led_net_wan_mode : 0;
+	if (ctx->led_net_wan_dirty) {
+		ctx->led_net_wan_dirty = false;
+		w = wan_if_link_mode(ctx);
+		if (w == -2) {          /* bridged/transparent: keep the PON state */
+			ctx->led_net_wan_mode = -2;
+			return pon_net_mode;
+		}
+		if (w >= 0)
+			ctx->led_net_wan_mode = w;
+	}
+	if (ctx->led_net_wan_mode < 0)
+		return pon_net_mode;
+	return ctx->led_net_wan_mode;
 }
-
 """
 
 # Three upstream net_mode computations to reroute through net_mode_wan_or_pon.
@@ -358,12 +425,7 @@ UBUS_DISPATCH_BLOCK = (
     "\t\t\tshort rev = pfds[ubus_slot].revents;\n"
     "\n"
     "\t\t\tif (rev & (POLLERR | POLLHUP | POLLNVAL)) {\n"
-    "\t\t\t\tubus_free(ctx->led_net_ubus);\n"
-    "\t\t\t\tfree(ctx->led_net_sub_wan);\n"
-    "\t\t\t\tfree(ctx->led_net_sub_wan6);\n"
-    "\t\t\t\tctx->led_net_ubus = NULL;\n"
-    "\t\t\t\tctx->led_net_sub_wan = NULL;\n"
-    "\t\t\t\tctx->led_net_sub_wan6 = NULL;\n"
+    "\t\t\t\tled_net_teardown(ctx);\n"
     "\t\t\t} else if (rev & POLLIN) {\n"
     "\t\t\t\tubus_handle_event(ctx->led_net_ubus);\n"
     "\t\t\t}\n"
@@ -374,14 +436,7 @@ UBUS_DISPATCH_BLOCK = (
 # cleanup: release the ubus context before the secure-zero pass.
 CLEANUP_ANCHOR = "\tzte_secure_zero(&ctx->cfg, sizeof(ctx->cfg));\n"
 CLEANUP_BLOCK = (
-    "\tif (ctx->led_net_ubus) {\n"
-    "\t\tubus_free(ctx->led_net_ubus);\n"
-    "\t\tctx->led_net_ubus = NULL;\n"
-    "\t}\n"
-    "\tfree(ctx->led_net_sub_wan);\n"
-    "\tfree(ctx->led_net_sub_wan6);\n"
-    "\tctx->led_net_sub_wan = NULL;\n"
-    "\tctx->led_net_sub_wan6 = NULL;\n"
+    "\tled_net_teardown(ctx);\n"
     "\n"
 ) + CLEANUP_ANCHOR
 
