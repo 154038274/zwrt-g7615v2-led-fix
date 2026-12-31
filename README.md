@@ -1,8 +1,13 @@
 # ZWRT 云编译 · ZTE ZXHN G7615V2（本机灯位映射验证固件）
 
-基于上游 [fxfall/ZWRT](https://github.com/fxfall/ZWRT) `next` 分支，用 GitHub Actions
+基于上游 [fxfall/ZWRT](https://github.com/fxfall/ZWRT) `master` 分支，用 GitHub Actions
 云端编译一份 G7615V2 固件。**插件基线与 [Nattsu39/ZWRT-builder](https://github.com/Nattsu39/ZWRT-builder)
 保持一致**。本仓库叠加本机 BOM 灯位映射覆盖层用于真机验证；其余灯位与运行时灯效跟随上游。
+
+> 上游已删除 `next` 分支（只保留 `master`）并重整仓库结构：`zte-pon-tools` 迁到
+> `package/zte/zte-pon-tools`，zx279133 的 `base-files` 合并进共享的
+> `target/linux/zte/base-files`。下文"已合入 `next`"的历史记录与提交号沿用合入当时的
+> `next` 时代 SHA，内容均已随 `master` 基线继承。
 
 ## 本仓库叠加的灯位映射（真机实测 vid=77）
 
@@ -113,7 +118,7 @@ configs/wifi-mt76.config   # MT7916 开源 mt76 无线驱动（kmod-mt7915e / mt
 ## 工作流程
 
 1. 检出本配置仓库；
-2. 克隆 `fxfall/ZWRT@next`（可在 Dispatch 界面改分支 / SHA）；
+2. 克隆 `fxfall/ZWRT@master`（可在 Dispatch 界面改分支 / SHA）；
 3. 套用上游兼容补丁 + 本机 BOM DTS 增量 + WLAN 2.4G netdev 私有播种；
 4. feeds 更新安装、拼装 `.config`、`defconfig`、裁剪 kmod、`prereq`；
 5. `make download` 后 `make IGNORE_ERRORS=m -j` 编译；
@@ -121,8 +126,8 @@ configs/wifi-mt76.config   # MT7916 开源 mt76 无线驱动（kmod-mt7915e / mt
 
 ### Fork 镜像同步（`154038274/ZWRT`）
 
-定时/手动编译且上游有变动时，工作流把上游 `next`、`master` 镜像强推到 fork
-`154038274/ZWRT`（next/master 为纯上游镜像；fork 上的补丁分支
+定时/手动编译且上游有变动时，工作流把上游 `master` 镜像强推到 fork
+`154038274/ZWRT`（`master` 为纯上游镜像；fork 上的补丁分支
 `g7615v2/pwm-pon-led` 不在推送范围内，不会被覆盖）。跨仓库推送用仓库 secret
 `FORK_SYNC_TOKEN`（需 `repo` 写权限）；secret 缺失时该步仅告警跳过，不影响编译。
 

@@ -8,11 +8,11 @@ on:
         type: boolean
         default: true
       zwrt_ref:
-        description: "上游 ZWRT 分支/提交 SHA（默认 next）"
+        description: "上游 ZWRT 分支/提交 SHA（默认 master）"
         required: false
-        default: "next"
+        default: "master"
   schedule:
-    # 每 3 小时检查一次上游 fxfall/ZWRT@next；无新提交则跳过编译
+    # 每 3 小时检查一次上游 fxfall/ZWRT@master；无新提交则跳过编译
     - cron: '0 */3 * * *'
 
 permissions:
@@ -65,7 +65,7 @@ jobs:
           BUSY: ${{ steps.busy.outputs.busy }}
         run: |
           set -e
-          UPSTREAM_SHA=$(curl -s "https://api.github.com/repos/fxfall/ZWRT/commits/next" | jq -r '.sha')
+          UPSTREAM_SHA=$(curl -s "https://api.github.com/repos/fxfall/ZWRT/commits/master" | jq -r '.sha')
           UPSTREAM_SHORT=${UPSTREAM_SHA:0:7}
           LAST_TAG=$(gh release view --repo "$REPO" --json tagName --jq .tagName 2>/dev/null || echo "")
           LAST_SHA=$(echo "$LAST_TAG" | grep -oE '[0-9a-f]{7}$' || true)
@@ -108,7 +108,7 @@ jobs:
         if: steps.check_upstream.outputs.skip != 'true'
         id: zwrt
         run: |
-          git clone --depth=1 -b "${{ inputs.zwrt_ref || 'next' }}" \
+          git clone --depth=1 -b "${{ inputs.zwrt_ref || 'master' }}" \
             https://github.com/fxfall/ZWRT.git zwrt
           SHA=$(git -C zwrt rev-parse --short HEAD)
           DATE=$(TZ='Asia/Shanghai' date +'%Y%m%d')
@@ -126,12 +126,10 @@ jobs:
             exit 0
           fi
           FORK="https://x-access-token:${FORK_SYNC_TOKEN}@github.com/154038274/ZWRT.git"
-          # next/master 作为上游镜像直接覆盖；fork 上的独立补丁分支
+          # 上游已删除 next 分支，只保留 master：直接把本次克隆的 master
+          # 强推为 fork 的 master 镜像；fork 上的独立补丁分支
           # g7615v2/pwm-pon-led 不在此推送范围内，不会被改动。
-          git -C zwrt push --force "$FORK" HEAD:next \
-            || echo "::warning::next 推送失败，跳过该分支同步"
-          git fetch --quiet --depth 1 https://github.com/fxfall/ZWRT.git master:upstream-master
-          git push --force "$FORK" upstream-master:master \
+          git -C zwrt push --force "$FORK" HEAD:master \
             || echo "::warning::master 推送失败，跳过该分支同步"
 
       - name: Restore ccache & dl cache
@@ -256,9 +254,9 @@ jobs:
           tag_name: ${{ steps.zwrt.outputs.tag }}
           name: "ZWRT G7615V2 灯位修复（${{ steps.zwrt.outputs.tag }}）"
           body: |
-            - 源码：`fxfall/ZWRT@${{ inputs.zwrt_ref || 'next' }}`（`${{ steps.zwrt.outputs.sha }}`）
+            - 源码：`fxfall/ZWRT@${{ inputs.zwrt_ref || 'master' }}`（`${{ steps.zwrt.outputs.sha }}`）
             - 配置基线：`common.config` + `wifi-mt76.config`（对齐 Nattsu39/ZWRT-builder）
-            - 随上游 `next` 基线继承：宽带灯 `green:net`（gpio1.12）由 `zte-pond` 事件订阅 WAN 上行、桥接/透明回退 PON；WPS 会话灯 PBC 期间闪烁、结束/兜底熄灭。
+            - 随上游 `master` 基线继承：宽带灯 `green:net`（gpio1.12）由 `zte-pond` 事件订阅 WAN 上行、桥接/透明回退 PON；WPS 会话灯 PBC 期间闪烁、结束/兜底熄灭。
             - 在原版基础上叠加的本机 fork 私有改动：
               - 本机 BOM 批次 DTS 增量：电源/WLAN GPIO 互换 + WPS `gpio0.6`。
               - WLAN 灯出厂默认 netdev `phy0-ap0`（2.4G）`link tx rx`，LuCI 可改可删，删除后回退 DTS 原生 `phy0tpt` 触发。

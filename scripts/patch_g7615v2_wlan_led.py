@@ -10,7 +10,7 @@ Baked default (factory fresh / after reset), still editable in LuCI:
     dev     phy0-ap0   (2.4G AP; one LED = one netdev, no 5G entry)
     mode    link tx rx
 
-The seed is gated on `board_name`, so the shared zx279133 base-files do not
+The seed is gated on `board_name`, so the shared zte target base-files do not
 seed a phy0-ap0 netdev LED on other boards. No custom daemon or polling loop
 is added. The DTS `phy0tpt` native trigger on this board is left untouched.
 
@@ -27,7 +27,7 @@ import sys
 from pathlib import Path
 
 LEDS_REL = (
-    "target/linux/zte/zx279133/base-files/etc/board.d/01_leds"
+    "target/linux/zte/base-files/etc/board.d/01_leds"
 )
 
 MARKER = "# G7615V2: bind the WLAN lamp to the 2.4G AP."
@@ -37,7 +37,7 @@ SEED_BLOCK = (
     "board_config_update\n"
     "\n"
     "# G7615V2: bind the WLAN lamp to the 2.4G AP. Kept board-specific so the\n"
-    "# shared zx279133 base-files do not seed a phy0-ap0 netdev LED on other boards.\n"
+    "# shared zte target base-files do not seed a phy0-ap0 netdev LED on other boards.\n"
     "if [ \"$(board_name)\" = \"zte,g7615v2\" ] || [ \"$(board_name)\" = \"zte,zxhn-g7615v2\" ]; then\n"
     "\tucidef_set_led_netdev \"wlan\" \"WIFI2G\" \"green:wlan\" \"phy0-ap0\" \"link tx rx\"\n"
     "fi\n"
